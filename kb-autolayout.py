@@ -14,13 +14,24 @@ Commands:
   set-auto <on|off>        turn automatic application on or off
 """
 
+import contextlib
+import fcntl
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
+import time
 
 CONFIG_PATH = os.path.expanduser("~/.config/omarchy/kb-autolayout.json")
+CONFIG_LOCK_PATH = CONFIG_PATH + ".lock"
+
+# Wall-clock budget for one sync. Each hyprctl call gets at most HYPRCTL_TIMEOUT
+# seconds and the whole run stops once SYNC_DEADLINE_SECONDS is spent, so a
+# stuck compositor call cannot keep the widget waiting indefinitely.
+SYNC_DEADLINE_SECONDS = 5.0
+HYPRCTL_TIMEOUT = 2.0
 
 # Hyprland reports vendor hotkey blocks, HID consumer controls and virtual
 # keyboards as keyboards too. None of them are typed on, so they stay out of
@@ -105,29 +116,95 @@ def load_config():
     return data
 
 
-def save_config(cfg):
-    tmp = CONFIG_PATH + ".tmp"
-    with open(tmp, "w") as handle:
-        json.dump(cfg, handle, indent=2, ensure_ascii=False)
-        handle.write("\n")
-    os.replace(tmp, CONFIG_PATH)
-
-
-def read_hypr_keyboards():
+@contextlib.contextmanager
+def config_lock():
+    """Serialise the whole read-modify-write of the config between helper runs."""
+    directory = os.path.dirname(CONFIG_PATH)
+    os.makedirs(directory, exist_ok=True)
+    fd = os.open(CONFIG_LOCK_PATH, os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        out = subprocess.run(
-            ["hyprctl", "-j", "devices"], capture_output=True, text=True, timeout=5, check=True
-        ).stdout
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def save_config(cfg):
+    """Write atomically through a uniquely named sibling temporary file."""
+    directory = os.path.dirname(CONFIG_PATH)
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".kb-autolayout-", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "w") as handle:
+            json.dump(cfg, handle, indent=2, ensure_ascii=False)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, CONFIG_PATH)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    try:
+        dir_fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError:
+        pass
+
+
+class Deadline:
+    """Shared wall-clock budget for the hyprctl calls of one invocation."""
+
+    def __init__(self, seconds):
+        self.until = time.monotonic() + seconds
+
+    def remaining(self, cap):
+        return max(0.0, min(cap, self.until - time.monotonic()))
+
+    def expired(self):
+        return self.remaining(HYPRCTL_TIMEOUT) <= 0.05
+
+
+def run_hyprctl(args, deadline):
+    timeout = deadline.remaining(HYPRCTL_TIMEOUT)
+    if timeout <= 0.05:
+        return None, "sync deadline exceeded"
+    try:
+        res = subprocess.run(
+            ["hyprctl"] + args, capture_output=True, text=True, timeout=timeout
+        )
+    except subprocess.TimeoutExpired:
+        return None, "hyprctl timed out: " + " ".join(args[:2])
+    except OSError as exc:
+        return None, "hyprctl failed: %s" % exc
+    if res.returncode != 0:
+        return None, "hyprctl failed: " + (res.stdout + res.stderr).strip()
+    return res.stdout, None
+
+
+def read_hypr_keyboards(deadline):
+    out, err = run_hyprctl(["-j", "devices"], deadline)
+    if err:
+        return [], err
+    try:
         data = json.loads(out or "{}")
-    except Exception:
-        return []
+    except ValueError:
+        return [], "hyprctl returned invalid JSON"
     keyboards = []
     for kb in data.get("keyboards", []) or []:
         name = str(kb.get("name") or "")
         if not name or UNTYPED_NAME.search(name):
             continue
         keyboards.append(kb)
-    return keyboards
+    return keyboards, None
 
 
 def read_hw_keyboards():
@@ -185,7 +262,7 @@ def collect(keyboards):
     return groups
 
 
-def apply_rules(cfg, groups):
+def apply_rules(cfg, groups, deadline):
     errors = []
     applied = []
     if not cfg.get("auto", True):
@@ -202,30 +279,47 @@ def apply_rules(cfg, groups):
         if all(str(kb.get("layout") or "") == layout and str(kb.get("variant") or "") == variant
                for kb in group["raw"]):
             continue
+        changed = False
         for name in group["names"]:
             if not SAFE_NAME.match(name):
                 errors.append("unsafe device name: " + name)
                 continue
+            if deadline.expired():
+                errors.append("sync deadline reached before all rules were applied")
+                break
             lua = 'hl.device({ name = "%s", kb_layout = "%s", kb_variant = "%s" })' % (
                 name, layout, variant)
-            try:
-                res = subprocess.run(["hyprctl", "eval", lua], capture_output=True, text=True, timeout=5)
-                if res.returncode != 0 or "ok" not in (res.stdout + res.stderr).lower():
-                    errors.append("eval failed for " + name + ": " + (res.stdout + res.stderr).strip())
-            except Exception as exc:
-                errors.append("eval failed for %s: %s" % (name, exc))
-        applied.append(base)
+            out, err = run_hyprctl(["eval", lua], deadline)
+            if err:
+                errors.append("eval failed for " + name + ": " + err)
+            elif "ok" not in out.lower():
+                errors.append("eval failed for " + name + ": " + out.strip())
+            else:
+                changed = True
+        if changed:
+            applied.append(base)
+        if deadline.expired():
+            errors.append("sync deadline reached before all rules were applied")
+            break
     return applied, errors
 
 
 def status():
     cfg = load_config()
-    keyboards = read_hypr_keyboards()
+    deadline = Deadline(SYNC_DEADLINE_SECONDS)
+    errors = []
+    keyboards, err = read_hypr_keyboards(deadline)
+    if err:
+        errors.append(err)
     groups = collect(keyboards)
-    applied, errors = apply_rules(cfg, groups)
-    if applied:
-        keyboards = read_hypr_keyboards()
-        groups = collect(keyboards)
+    applied, apply_errors = apply_rules(cfg, groups, deadline)
+    errors.extend(apply_errors)
+    if applied and not deadline.expired():
+        keyboards, err = read_hypr_keyboards(deadline)
+        if err:
+            errors.append(err)
+        else:
+            groups = collect(keyboards)
 
     devices = []
     for base, group in groups.items():
@@ -269,22 +363,25 @@ def main(argv):
         if not re.match(r"^[a-z0-9._-]+$", base) or not SAFE_XKB.match(layout) or not SAFE_XKB.match(variant):
             print(json.dumps({"errors": ["invalid arguments"]}))
             return 2
-        cfg = load_config()
-        if layout:
-            cfg["devices"][base] = {"layout": layout, "variant": variant}
-        else:
-            cfg["devices"].pop(base, None)
-        save_config(cfg)
+        with config_lock():
+            cfg = load_config()
+            if layout:
+                cfg["devices"][base] = {"layout": layout, "variant": variant}
+            else:
+                cfg["devices"].pop(base, None)
+            save_config(cfg)
 
     elif command == "forget" and len(argv) >= 3:
-        cfg = load_config()
-        cfg["devices"].pop(argv[2], None)
-        save_config(cfg)
+        with config_lock():
+            cfg = load_config()
+            cfg["devices"].pop(argv[2], None)
+            save_config(cfg)
 
     elif command == "set-auto" and len(argv) >= 3:
-        cfg = load_config()
-        cfg["auto"] = argv[2].lower() in ("on", "true", "1", "yes")
-        save_config(cfg)
+        with config_lock():
+            cfg = load_config()
+            cfg["auto"] = argv[2].lower() in ("on", "true", "1", "yes")
+            save_config(cfg)
 
     elif command not in ("sync", "status"):
         print(json.dumps({"errors": ["unknown command: " + command]}))

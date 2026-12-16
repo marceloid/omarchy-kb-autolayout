@@ -79,6 +79,12 @@ A static `hl.device({...})` entry in `~/.config/hypr/input.lua` is optional
   when Hyprland reloads its config (`configreloaded`) and when the shell starts.
 - The label follows Hyprland's active-keyboard flag (`main`), which moves to the
   last keyboard typed on, and the `activelayout` event.
+- Refresh events are coalesced into a single pending sync, user picks (saving a
+  rule, toggling auto) run ahead of any pending refresh, and each helper run is
+  bounded (2 s per `hyprctl` call, 5 s overall) so a stuck compositor call cannot
+  leave the widget queued indefinitely.
+- Config writes are atomic (uniquely named sibling temporary file + rename) and
+  serialised with a lock file, so concurrent helper runs cannot lose a rule.
 
 ### Optional static config
 

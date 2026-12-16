@@ -20,7 +20,12 @@ BarWidget {
   property string typedKeyboard: ""
   property bool popupOpen: false
   property bool queried: false
-  property var queue: []
+  // Refresh events (layout switches, reloads, device changes) arrive in bursts
+  // and collapse into one pending sync, while a user action (saving a rule or
+  // toggling auto) keeps a slot of its own and replaces any older pending one,
+  // so a click is never queued behind a backlog of refreshes.
+  property bool refreshPending: false
+  property var pendingAction: null
 
   readonly property string script: Qt.resolvedUrl("kb-autolayout.py").toString().replace("file://", "")
   readonly property var presets: [
@@ -46,27 +51,42 @@ BarWidget {
 
   Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
-  function runScript(args) {
-    queue.push(args)
+  function runUserAction(args) {
+    pendingAction = args
     pump()
   }
 
   function pump() {
-    if (proc.running || queue.length === 0) return
-    proc.command = [script].concat(queue.shift())
+    if (proc.running) return
+    if (pendingAction !== null) {
+      var action = pendingAction
+      pendingAction = null
+      start(action)
+      return
+    }
+    if (refreshPending) {
+      refreshPending = false
+      start(["sync"])
+    }
+  }
+
+  function start(args) {
+    proc.command = [script].concat(args)
     proc.running = true
+    watchdog.restart()
   }
 
   function refresh() {
-    runScript(["sync"])
+    refreshPending = true
+    pump()
   }
 
   function setRule(base, layout, variant) {
-    runScript(["set", base, layout, variant || ""])
+    runUserAction(["set", base, layout, variant || ""])
   }
 
   function toggleAuto() {
-    runScript(["set-auto", root.autoApply ? "off" : "on"])
+    runUserAction(["set-auto", root.autoApply ? "off" : "on"])
   }
 
   function togglePopup() {
@@ -141,6 +161,20 @@ BarWidget {
     }
     onExited: function(code) {
       if (code !== 0) console.warn("kb-autolayout: script exit", code)
+      root.pump()
+    }
+  }
+
+  // The helper bounds its own run with a deadline, and this catches a run that
+  // still never returns. It is restarted on every start() and simply idles when
+  // no process is running, so it cannot be stopped stale by a late exit.
+  Timer {
+    id: watchdog
+    interval: 9000
+    onTriggered: {
+      if (!proc.running) return
+      console.warn("kb-autolayout: helper timed out, restarting")
+      proc.running = false
       root.pump()
     }
   }
