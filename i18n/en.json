@@ -1,0 +1,9 @@
+{
+  "title": "Keyboard layout",
+  "subtitle": "Each keyboard keeps its own layout automatically. Pick a layout to save it for that keyboard.",
+  "active": "in use",
+  "unmapped": "no rule yet",
+  "autoOn": "Automatic layout: on",
+  "autoOff": "Automatic layout: off",
+  "noKeyboard": "No keyboard found"
+}

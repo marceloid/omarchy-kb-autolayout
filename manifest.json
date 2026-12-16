@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.marceloid.kb-autolayout",
+  "name": "Keyboard auto layout",
+  "version": "1.0.0",
+  "author": "João Marcelo",
+  "license": "MIT",
+  "description": "Bar indicator that keeps each keyboard on its own layout automatically",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "Keyboard auto layout",
+    "description": "Shows the active keyboard's layout and applies a saved layout per keyboard",
+    "category": "Compositor",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "title": "Layout do teclado",
+  "subtitle": "Cada teclado mantém o próprio layout automaticamente. Escolha um layout para salvá-lo para aquele teclado.",
+  "active": "em uso",
+  "unmapped": "sem regra",
+  "autoOn": "Layout automático: ligado",
+  "autoOff": "Layout automático: desligado",
+  "noKeyboard": "Nenhum teclado encontrado"
+}
