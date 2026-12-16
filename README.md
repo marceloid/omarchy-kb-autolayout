@@ -104,8 +104,8 @@ Use the exact device name from `hyprctl -j devices`. Apply with
   runtime switching needs `hyprctl eval` and `hl.device`.
 - `python3` (standard library only — `json`, `os`, `re`, `subprocess`) and
   `hyprctl`, both already present on Omarchy.
-- No extra packages, no AUR, no network access, no `sudo`, no background
-  daemon or service, no installer script, no remote build.
+- No extra packages, no AUR, no network access, no root privileges, no
+  background daemon or service, no installer script, no remote build.
 
 ## Privacy and privileges
 
