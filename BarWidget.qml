@@ -21,11 +21,12 @@ BarWidget {
   property bool popupOpen: false
   property bool queried: false
   // Refresh events (layout switches, reloads, device changes) arrive in bursts
-  // and collapse into one pending sync, while a user action (saving a rule or
-  // toggling auto) keeps a slot of its own and replaces any older pending one,
-  // so a click is never queued behind a backlog of refreshes.
+  // and collapse into one pending sync. User actions (saving a rule, toggling
+  // auto) wait in a small ordered queue so distinct pending changes are not
+  // dropped; only a newer change to the same setting replaces the older one.
   property bool refreshPending: false
-  property var pendingAction: null
+  property var pendingActions: []
+  readonly property int maxPendingActions: 8
 
   readonly property string script: Qt.resolvedUrl("kb-autolayout.py").toString().replace("file://", "")
   readonly property var presets: [
@@ -51,17 +52,30 @@ BarWidget {
 
   Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
+  // The setting an action changes: a rule is keyed by its keyboard, while
+  // set-auto is a single setting of its own.
+  function actionKey(args) {
+    if (args[0] === "set" || args[0] === "forget") return "rule:" + String(args[1] || "")
+    return String(args[0])
+  }
+
   function runUserAction(args) {
-    pendingAction = args
+    var key = actionKey(args)
+    for (var i = pendingActions.length - 1; i >= 0; i--) {
+      if (actionKey(pendingActions[i]) === key) {
+        pendingActions.splice(i, 1)
+        break
+      }
+    }
+    pendingActions.push(args)
+    while (pendingActions.length > maxPendingActions) pendingActions.shift()
     pump()
   }
 
   function pump() {
     if (proc.running) return
-    if (pendingAction !== null) {
-      var action = pendingAction
-      pendingAction = null
-      start(action)
+    if (pendingActions.length > 0) {
+      start(pendingActions.shift())
       return
     }
     if (refreshPending) {
