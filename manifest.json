@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "io.github.marceloid.kb-autolayout",
   "name": "Keyboard auto layout",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "João Marcelo",
   "license": "MIT",
-  "description": "Bar indicator that keeps each keyboard on its own layout automatically",
+  "description": "Keeps each physical keyboard on its own layout automatically and shows the layout you are typing with (BR ABNT2, US International, US, PT, ES). Plug in a Brazilian ABNT2 keyboard next to a laptop's US keyboard and both type correctly at the same time: click the bar indicator, pick a layout for each keyboard once, and the choice is saved and applied live through Hyprland's per-device keyboard settings.",
   "kinds": ["bar-widget"],
   "entryPoints": { "barWidget": "BarWidget.qml" },
   "barWidget": {

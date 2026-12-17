@@ -8,7 +8,11 @@ Hyprland 0.57+ gives every keyboard its own `kb_layout` / `kb_variant` through
 and the laptop's US keyboard both type correctly at the same time — no manual
 switching between layouts.
 
-![The widget on the Omarchy bar showing a keyboard icon and US-INT](preview.png)
+![Clicking the bar widget opens the keyboard panel](preview.gif)
+
+| Bar indicator | Keyboard panel |
+| --- | --- |
+| ![Keyboard icon with the active layout label on the bar](docs/images/bar.png) | ![Per-keyboard layout panel with presets and automatic toggle](docs/images/panel.png) |
 
 ## Install
 
